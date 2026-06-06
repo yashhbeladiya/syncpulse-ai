@@ -7,7 +7,7 @@ import { MemberSchema, type Analysis, type Member } from "../../domain/schemas.j
 
 const { App } = pkg;
 
-type MemberHandler = (member: Member) => Promise<void>;
+type MemberEventHandler = (userId: string) => void;
 
 /**
  * Inbound + outbound Slack adapter. Inbound: listens for member-join events,
@@ -20,7 +20,7 @@ type MemberHandler = (member: Member) => Promise<void>;
 export class SlackGateway {
   private readonly app: InstanceType<typeof App>;
   private readonly client: WebClient;
-  private handler: MemberHandler | null = null;
+  private handler: MemberEventHandler | null = null;
 
   constructor() {
     this.app = new App({
@@ -33,8 +33,12 @@ export class SlackGateway {
     this.registerEvents();
   }
 
-  /** Register the function that processes a newly-joined member. */
-  onMember(handler: MemberHandler): void {
+  /**
+   * Register the function that ingests a newly-joined member id. This runs on
+   * the event path, so it must be cheap and non-blocking (claim + enqueue) —
+   * the expensive work happens later in the worker via `getUserInfo`.
+   */
+  onMemberEvent(handler: MemberEventHandler): void {
     this.handler = handler;
   }
 
@@ -42,7 +46,7 @@ export class SlackGateway {
     this.app.event("team_join", async ({ event }) => {
       try {
         const userId = (event as { user: { id: string } }).user.id;
-        await this.dispatch(userId);
+        this.dispatch(userId);
       } catch (error) {
         logger.error("Error handling team_join", { error: (error as Error).message });
       }
@@ -52,7 +56,7 @@ export class SlackGateway {
       try {
         const e = event as { channel_type?: string; user: string };
         if (e.channel_type !== "C") return; // public channels only
-        await this.dispatch(e.user);
+        this.dispatch(e.user);
       } catch (error) {
         logger.error("Error handling member_joined_channel", {
           error: (error as Error).message,
@@ -65,13 +69,12 @@ export class SlackGateway {
     });
   }
 
-  private async dispatch(userId: string): Promise<void> {
+  private dispatch(userId: string): void {
     if (!this.handler) {
       logger.warn("Member event received but no handler registered", { userId });
       return;
     }
-    const member = await this.getUserInfo(userId);
-    await this.handler(member);
+    this.handler(userId);
   }
 
   async getUserInfo(userId: string): Promise<Member> {

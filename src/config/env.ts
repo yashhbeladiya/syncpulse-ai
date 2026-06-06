@@ -27,6 +27,12 @@ const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   DATABASE_SSL: z.enum(["true", "false"]).default("true"),
 
+  // Work queue + delivery (in-process; see WorkQueue for the Redis scale path)
+  QUEUE_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  JOB_MAX_RETRIES: z.coerce.number().int().min(0).default(3),
+  DELIVERY_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  RELAYER_INTERVAL_MS: z.coerce.number().int().positive().default(15_000),
+
   // Company context (used to ground the analysis prompt)
   COMPANY_NAME: z.string().default("Your Company"),
   COMPANY_PRODUCT: z.string().default("Your Product"),

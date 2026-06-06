@@ -58,6 +58,39 @@ export class Database {
       await client.query(
         `CREATE INDEX IF NOT EXISTS idx_analyzed_at ON member_analyses(analyzed_at);`,
       );
+
+      // Delivery bookkeeping for the transactional outbox / relayer.
+      await client.query(
+        `ALTER TABLE member_analyses ADD COLUMN IF NOT EXISTS delivery_attempts INTEGER NOT NULL DEFAULT 0;`,
+      );
+      await client.query(
+        `ALTER TABLE member_analyses ADD COLUMN IF NOT EXISTS last_delivery_error TEXT;`,
+      );
+      await client.query(
+        `CREATE INDEX IF NOT EXISTS idx_pending_delivery
+           ON member_analyses(sent_to_slack) WHERE sent_to_slack = FALSE;`,
+      );
+
+      // Idempotency: one claim per Slack member id. The atomic INSERT below is
+      // what collapses duplicate events (two event types + Slack redelivery).
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS processed_events (
+          member_id VARCHAR(255) PRIMARY KEY,
+          claimed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+
+      // Dead-letter store for jobs that exhausted their retries.
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS dead_letter_jobs (
+          id SERIAL PRIMARY KEY,
+          job_type VARCHAR(100) NOT NULL,
+          payload JSONB,
+          error TEXT,
+          failed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+
       logger.info("Database schema initialized");
     } catch (error) {
       logger.error("Failed to initialize database", { error: (error as Error).message });
@@ -113,8 +146,106 @@ export class Database {
     logger.debug("Marked analysis as sent to Slack", { analysisId });
   }
 
+  /**
+   * Atomically claims a member for processing. Returns true if THIS caller won
+   * the claim, false if it was already claimed (duplicate event / redelivery).
+   */
+  async claimMember(memberId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO processed_events (member_id) VALUES ($1)
+       ON CONFLICT (member_id) DO NOTHING
+       RETURNING member_id`,
+      [memberId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * Crash recovery: members that were claimed but have no persisted analysis
+   * (process died between claim and persist). These need re-processing.
+   */
+  async findClaimedButUnpersisted(): Promise<string[]> {
+    const result = await this.pool.query<{ member_id: string }>(
+      `SELECT pe.member_id
+         FROM processed_events pe
+         LEFT JOIN member_analyses ma ON ma.member_id = pe.member_id
+        WHERE ma.id IS NULL`,
+    );
+    return result.rows.map((r) => r.member_id);
+  }
+
+  /** Analyses that have been persisted but not yet delivered to Slack. */
+  async listPendingDeliveries(maxAttempts: number): Promise<PendingDelivery[]> {
+    const result = await this.pool.query<PendingDeliveryRow>(
+      `SELECT id, member_id, member_name, member_email, member_title, member_timezone,
+              fit_score, insights, recommendations
+         FROM member_analyses
+        WHERE sent_to_slack = FALSE AND delivery_attempts < $1
+        ORDER BY analyzed_at ASC
+        LIMIT 50`,
+      [maxAttempts],
+    );
+    return result.rows.map(toPendingDelivery);
+  }
+
+  async recordDeliveryFailure(analysisId: number, error: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE member_analyses
+         SET delivery_attempts = delivery_attempts + 1,
+             last_delivery_error = $2,
+             updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [analysisId, error],
+    );
+  }
+
+  async deadLetter(jobType: string, payload: unknown, error: string): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO dead_letter_jobs (job_type, payload, error) VALUES ($1, $2::jsonb, $3)`,
+      [jobType, JSON.stringify(payload), error],
+    );
+    logger.warn("Job moved to dead-letter queue", { jobType, error });
+  }
+
   async close(): Promise<void> {
     await this.pool.end();
     logger.info("Database connection pool closed");
   }
+}
+
+interface PendingDeliveryRow {
+  id: number;
+  member_id: string | null;
+  member_name: string;
+  member_email: string | null;
+  member_title: string | null;
+  member_timezone: string | null;
+  fit_score: number;
+  insights: string[];
+  recommendations: string[];
+}
+
+/** A persisted analysis awaiting delivery, rehydrated into domain shapes. */
+export interface PendingDelivery {
+  analysisId: number;
+  member: Member;
+  analysis: Analysis;
+}
+
+function toPendingDelivery(row: PendingDeliveryRow): PendingDelivery {
+  return {
+    analysisId: row.id,
+    member: {
+      id: row.member_id ?? undefined,
+      name: row.member_name,
+      email: row.member_email ?? undefined,
+      title: row.member_title ?? undefined,
+      timezone: row.member_timezone ?? undefined,
+    },
+    analysis: {
+      fitScore: row.fit_score,
+      insights: row.insights,
+      recommendations: row.recommendations,
+    },
+  };
 }

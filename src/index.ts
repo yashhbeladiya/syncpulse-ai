@@ -6,12 +6,25 @@ import { ResearchService } from "./adapters/research/researchService.js";
 import { MemberAnalyzer } from "./adapters/llm/memberAnalyzer.js";
 import { SlackGateway } from "./adapters/slack/slackGateway.js";
 import { AnalysisPipeline } from "./core/pipeline.js";
+import { WorkQueue } from "./core/workQueue.js";
+import { OutboxRelayer } from "./core/outboxRelayer.js";
 import { createServer } from "./server.js";
 
 /**
- * Composition root: construct every adapter once, wire them together, and own
- * the start/stop lifecycle. Nothing else in the app constructs its own
- * dependencies — they are injected from here.
+ * Composition root. Constructs every adapter once and wires the reliability
+ * pipeline:
+ *
+ *   Slack event ──▶ claim (idempotency) ──▶ WorkQueue (bounded, retried)
+ *                                              │
+ *                                              ▼
+ *                                   analyze + PERSIST  (outbox write)
+ *                                              │ poke
+ *                                              ▼
+ *                                   OutboxRelayer ──▶ Slack delivery
+ *
+ * Duplicate events lose the claim and are dropped; a Slack outage leaves the
+ * analysis persisted and retried by the relayer; a crash mid-flight is
+ * recovered on the next boot.
  */
 class Application {
   private readonly db = new Database();
@@ -20,18 +33,44 @@ class Application {
     db: this.db,
     research: new ResearchService(),
     analyzer: new MemberAnalyzer(),
-    slack: this.slack,
   });
+  private readonly queue = new WorkQueue((type, payload, error) =>
+    this.db.deadLetter(type, payload, error),
+  );
+  private readonly relayer = new OutboxRelayer(this.db, this.slack);
   private httpServer: Server | null = null;
+
+  /** Worker job: fetch the full profile, analyze, persist, then nudge delivery. */
+  private processMember = async (userId: string): Promise<void> => {
+    const member = await this.slack.getUserInfo(userId);
+    await this.pipeline.analyzeAndPersist(member);
+    this.relayer.poke();
+  };
+
+  /** Event-path ingest: cheap claim + enqueue, so the Slack ack isn't blocked. */
+  private ingest = async (userId: string): Promise<void> => {
+    const claimed = await this.db.claimMember(userId);
+    if (!claimed) {
+      logger.info("Duplicate member event ignored", { userId });
+      return;
+    }
+    this.queue.enqueue({
+      type: "analyze_member",
+      payload: { userId },
+      run: () => this.processMember(userId),
+    });
+  };
 
   async start(): Promise<void> {
     logger.info("Starting syncpulse-ai", { env: env.NODE_ENV, model: env.OPENAI_MODEL });
 
     await this.db.init();
+    await this.recoverInFlight();
 
-    this.slack.onMember((member) => this.pipeline.handleMember(member).then(() => undefined));
+    this.slack.onMemberEvent((userId) => void this.ingest(userId));
+    this.relayer.start();
 
-    this.httpServer = createServer(this.pipeline).listen(env.PORT, () => {
+    this.httpServer = createServer(this.pipeline, this.relayer).listen(env.PORT, () => {
       logger.info("HTTP server listening", { port: env.PORT });
     });
 
@@ -43,10 +82,26 @@ class Application {
     }
   }
 
+  /** Re-enqueue members claimed before a crash that never got persisted. */
+  private async recoverInFlight(): Promise<void> {
+    const stuck = await this.db.findClaimedButUnpersisted();
+    if (stuck.length === 0) return;
+    logger.info("Recovering unpersisted members from previous run", { count: stuck.length });
+    for (const userId of stuck) {
+      this.queue.enqueue({
+        type: "analyze_member",
+        payload: { userId, recovered: true },
+        run: () => this.processMember(userId),
+      });
+    }
+  }
+
   async stop(): Promise<void> {
-    logger.info("Shutting down...");
+    logger.info("Shutting down...", { queueDepth: this.queue.depth });
     try {
-      await this.slack.stop();
+      await this.slack.stop(); // stop accepting new events
+      this.relayer.stop();
+      await this.queue.onIdle(); // let in-flight analyses finish persisting
       if (this.httpServer) {
         await new Promise<void>((resolve) => this.httpServer?.close(() => resolve()));
       }

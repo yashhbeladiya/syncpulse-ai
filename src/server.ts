@@ -3,12 +3,13 @@ import { isDev } from "./config/env.js";
 import { logger } from "./observability/logger.js";
 import { MemberSchema } from "./domain/schemas.js";
 import type { AnalysisPipeline } from "./core/pipeline.js";
+import type { OutboxRelayer } from "./core/outboxRelayer.js";
 
 /**
  * Builds the HTTP surface: a health check for the platform's probe, plus a
  * development-only endpoint to exercise the pipeline without a real Slack join.
  */
-export function createServer(pipeline: AnalysisPipeline): Express {
+export function createServer(pipeline: AnalysisPipeline, relayer: OutboxRelayer): Express {
   const app = express();
   app.use(express.json());
 
@@ -24,7 +25,10 @@ export function createServer(pipeline: AnalysisPipeline): Express {
         return;
       }
       try {
-        const analysis = await pipeline.handleMember(parsed.data);
+        // Bypasses the idempotency claim on purpose (dev tool). Persists the
+        // analysis, then pokes the relayer so it's delivered like a real one.
+        const { analysis } = await pipeline.analyzeAndPersist(parsed.data);
+        relayer.poke();
         res.json({ success: true, analysis, timestamp: new Date().toISOString() });
       } catch (error) {
         logger.error("Test analyze-member failed", { error: (error as Error).message });
