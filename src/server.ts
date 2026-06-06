@@ -1,0 +1,42 @@
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import { isDev } from "./config/env.js";
+import { logger } from "./observability/logger.js";
+import { MemberSchema } from "./domain/schemas.js";
+import type { AnalysisPipeline } from "./core/pipeline.js";
+
+/**
+ * Builds the HTTP surface: a health check for the platform's probe, plus a
+ * development-only endpoint to exercise the pipeline without a real Slack join.
+ */
+export function createServer(pipeline: AnalysisPipeline): Express {
+  const app = express();
+  app.use(express.json());
+
+  app.get("/health", (_req: Request, res: Response) => {
+    res.json({ status: "healthy", timestamp: new Date().toISOString() });
+  });
+
+  if (isDev) {
+    app.post("/test/analyze-member", async (req: Request, res: Response) => {
+      const parsed = MemberSchema.safeParse(req.body?.memberInfo);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid memberInfo", issues: parsed.error.issues });
+        return;
+      }
+      try {
+        const analysis = await pipeline.handleMember(parsed.data);
+        res.json({ success: true, analysis, timestamp: new Date().toISOString() });
+      } catch (error) {
+        logger.error("Test analyze-member failed", { error: (error as Error).message });
+        res.status(500).json({ error: "Analysis failed", message: (error as Error).message });
+      }
+    });
+  }
+
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    logger.error("Unhandled Express error", { error: err.message });
+    res.status(500).json({ error: "Internal server error" });
+  });
+
+  return app;
+}
