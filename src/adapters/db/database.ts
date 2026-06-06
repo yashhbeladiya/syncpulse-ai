@@ -71,6 +71,18 @@ export class Database {
            ON member_analyses(sent_to_slack) WHERE sent_to_slack = FALSE;`,
       );
 
+      // Human-in-the-loop: a high-fit lead waits in PENDING until a human
+      // clicks Approve/Reject in Slack. NULL = no approval was required.
+      await client.query(
+        `ALTER TABLE member_analyses ADD COLUMN IF NOT EXISTS decision VARCHAR(20);`,
+      );
+      await client.query(
+        `ALTER TABLE member_analyses ADD COLUMN IF NOT EXISTS decided_by VARCHAR(255);`,
+      );
+      await client.query(
+        `ALTER TABLE member_analyses ADD COLUMN IF NOT EXISTS decided_at TIMESTAMP;`,
+      );
+
       // Idempotency: one claim per Slack member id. The atomic INSERT below is
       // what collapses duplicate events (two event types + Slack redelivery).
       await client.query(`
@@ -133,17 +145,45 @@ export class Database {
     return id;
   }
 
-  /** Marks an analysis as successfully delivered to Slack. */
-  async markPosted(analysisId: number): Promise<void> {
+  /**
+   * Marks an analysis as delivered to Slack. If it was posted with approval
+   * buttons, also moves it into the PENDING decision state so a human click
+   * can later resolve it.
+   */
+  async markPosted(analysisId: number, awaitingApproval = false): Promise<void> {
     await this.pool.query(
       `UPDATE member_analyses
        SET sent_to_slack = TRUE,
            sent_to_slack_at = CURRENT_TIMESTAMP,
-           updated_at = CURRENT_TIMESTAMP
+           updated_at = CURRENT_TIMESTAMP,
+           decision = CASE WHEN $2 THEN 'PENDING' ELSE decision END
        WHERE id = $1`,
-      [analysisId],
+      [analysisId, awaitingApproval],
     );
-    logger.debug("Marked analysis as sent to Slack", { analysisId });
+    logger.debug("Marked analysis as sent to Slack", { analysisId, awaitingApproval });
+  }
+
+  /**
+   * Records a human's Approve/Reject. Guarded by `decision = 'PENDING'` so a
+   * double-click (or a second reviewer) can't overwrite the first decision —
+   * returns true only if THIS call was the one that resolved it.
+   */
+  async recordDecision(
+    analysisId: number,
+    decision: "APPROVED" | "REJECTED",
+    decidedBy: string,
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE member_analyses
+         SET decision = $2,
+             decided_by = $3,
+             decided_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1 AND decision = 'PENDING'
+       RETURNING id`,
+      [analysisId, decision, decidedBy],
+    );
+    return (result.rowCount ?? 0) > 0;
   }
 
   /**
