@@ -47,8 +47,14 @@ export class OutboxRelayer {
       const pending = await this.db.listPendingDeliveries(env.DELIVERY_MAX_ATTEMPTS);
       for (const item of pending) {
         try {
-          await this.slack.postAnalysis(item.member, item.analysis);
-          await this.db.markPosted(item.analysisId);
+          // High-fit leads get Approve/Reject buttons and enter PENDING; weaker
+          // leads are posted as informational only.
+          const requireApproval = item.analysis.fitScore >= env.APPROVAL_THRESHOLD;
+          await this.slack.postAnalysis(item.member, item.analysis, {
+            analysisId: item.analysisId,
+            requireApproval,
+          });
+          await this.db.markPosted(item.analysisId, requireApproval);
         } catch (error) {
           const message = (error as Error).message;
           await this.db.recordDeliveryFailure(item.analysisId, message);

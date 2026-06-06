@@ -4,6 +4,7 @@ import { logger } from "./observability/logger.js";
 import { Database } from "./adapters/db/database.js";
 import { ResearchService } from "./adapters/research/researchService.js";
 import { MemberAnalyzer } from "./adapters/llm/memberAnalyzer.js";
+import { OpenAiLlm } from "./adapters/llm/openAiLlm.js";
 import { SlackGateway } from "./adapters/slack/slackGateway.js";
 import { AnalysisPipeline } from "./core/pipeline.js";
 import { WorkQueue } from "./core/workQueue.js";
@@ -32,7 +33,7 @@ class Application {
   private readonly pipeline = new AnalysisPipeline({
     db: this.db,
     research: new ResearchService(),
-    analyzer: new MemberAnalyzer(),
+    analyzer: new MemberAnalyzer(new OpenAiLlm()),
   });
   private readonly queue = new WorkQueue((type, payload, error) =>
     this.db.deadLetter(type, payload, error),
@@ -45,6 +46,30 @@ class Application {
     const member = await this.slack.getUserInfo(userId);
     await this.pipeline.analyzeAndPersist(member);
     this.relayer.poke();
+  };
+
+  /**
+   * Handles a human Approve/Reject. Persists the decision (idempotently — the
+   * DB guard means a double-click is a no-op) and is where a real system would
+   * trigger the downstream action: enqueue outreach, sync to CRM, etc.
+   * Returns whether THIS click was the one that resolved the lead.
+   */
+  private recordDecision = async (
+    analysisId: number,
+    decision: "APPROVED" | "REJECTED",
+    userId: string,
+  ): Promise<boolean> => {
+    const applied = await this.db.recordDecision(analysisId, decision, userId);
+    if (!applied) {
+      logger.info("Lead decision ignored (already decided)", { analysisId, decision });
+      return false;
+    }
+    logger.info("Lead decision recorded", { analysisId, decision, decidedBy: userId });
+    if (decision === "APPROVED") {
+      // TODO(phase-4+): trigger downstream action (outreach queue / CRM sync).
+      logger.info("Lead approved — downstream action would fire here", { analysisId });
+    }
+    return true;
   };
 
   /** Event-path ingest: cheap claim + enqueue, so the Slack ack isn't blocked. */
@@ -68,6 +93,7 @@ class Application {
     await this.recoverInFlight();
 
     this.slack.onMemberEvent((userId) => void this.ingest(userId));
+    this.slack.onDecision((analysisId, decision, userId) => this.recordDecision(analysisId, decision, userId));
     this.relayer.start();
 
     this.httpServer = createServer(this.pipeline, this.relayer).listen(env.PORT, () => {
