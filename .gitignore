@@ -1,2 +1,14 @@
+# dependencies
 node_modules
+
+# secrets / local config
 .env
+.env.local
+
+# build output
+dist
+build
+
+# OS / editor cruft
+.DS_Store
+*.log
