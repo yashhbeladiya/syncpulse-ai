@@ -20,8 +20,13 @@ const EnvSchema = z.object({
 
   // LLM
   OPENAI_API_KEY: z.string().min(1, "OPENAI_API_KEY is required"),
-  OPENAI_MODEL: z.string().default("gpt-4o-mini"),
+  OPENAI_MODEL: z.string().default("gpt-4o-mini"), // cheap triage model (tier 1)
+  OPENAI_STRONG_MODEL: z.string().default("gpt-4o"), // strong model for promising leads (tier 2)
   OPENAI_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.3),
+  // Re-run promising leads (cheap score >= this) on the strong model.
+  ESCALATION_THRESHOLD: z.coerce.number().int().min(0).max(100).default(60),
+  // Leads scoring >= this require a human Approve/Reject before action.
+  APPROVAL_THRESHOLD: z.coerce.number().int().min(0).max(100).default(60),
 
   // Database
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
