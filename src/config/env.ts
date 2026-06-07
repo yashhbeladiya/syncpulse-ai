@@ -32,7 +32,7 @@ const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   DATABASE_SSL: z.enum(["true", "false"]).default("true"),
 
-  // Work queue + delivery (in-process; see WorkQueue for the Redis scale path)
+  // Work queue + delivery
   QUEUE_CONCURRENCY: z.coerce.number().int().positive().default(2),
   JOB_MAX_RETRIES: z.coerce.number().int().min(0).default(3),
   DELIVERY_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),

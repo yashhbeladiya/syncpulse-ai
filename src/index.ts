@@ -66,7 +66,7 @@ class Application {
     }
     logger.info("Lead decision recorded", { analysisId, decision, decidedBy: userId });
     if (decision === "APPROVED") {
-      // TODO(phase-4+): trigger downstream action (outreach queue / CRM sync).
+      // TODO: trigger downstream action (outreach queue / CRM sync).
       logger.info("Lead approved — downstream action would fire here", { analysisId });
     }
     return true;

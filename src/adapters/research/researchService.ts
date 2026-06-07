@@ -14,11 +14,10 @@ const PERSONAL_EMAIL_DOMAINS = new Set([
 const HTTP_TIMEOUT_MS = 5_000;
 
 /**
- * Gathers lightweight external signal about a member.
+ * Gathers lightweight external context about a member.
  *
- * KNOWN LIMITATION (flagged for a later phase): GitHub user-search by display
- * name is low precision — it often returns an unrelated account. Treat its
- * output as weak signal until it's correlated against the member's company.
+ * Note: GitHub user-search by display name is low precision and can return an
+ * unrelated account, so treat its output as a weak hint, not a fact.
  */
 export class ResearchService {
   async research(member: Member): Promise<ResearchSource[]> {

@@ -7,11 +7,10 @@ const { Pool } = pg;
 
 /**
  * Owns the connection pool and all SQL. The rest of the app talks to this
- * repository, never to `pg` directly — so swapping the store or adding the
- * transactional-outbox relayer (Phase 2) stays contained here.
+ * repository, never to `pg` directly, which keeps storage concerns contained.
  *
- * NOTE: schema creation lives in `init()` for now; this moves to versioned
- * migrations in a later phase.
+ * Schema creation currently lives in `init()`; a real deployment would move
+ * this to versioned migrations.
  */
 export class Database {
   private readonly pool: pg.Pool;

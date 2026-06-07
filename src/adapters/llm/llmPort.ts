@@ -18,9 +18,9 @@ export interface LlmResult {
  * Provider-agnostic contract for "analyze a member with a named model."
  *
  * Everything above this line (tiering, fallback, the pipeline) depends only on
- * this interface — never on OpenAI directly. Swapping or A/B-testing providers
- * (Claude, a self-hosted model) means writing one new class that implements
- * this, with zero changes to the business logic.
+ * this interface — never on a concrete provider. Swapping or A/B-testing
+ * providers (a different vendor, a self-hosted model) means writing one new
+ * class that implements this, with no changes to the business logic.
  */
 export interface LlmPort {
   analyzeMember(model: string, member: Member, research: ResearchSource[]): Promise<LlmResult>;

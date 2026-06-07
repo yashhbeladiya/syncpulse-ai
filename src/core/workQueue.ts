@@ -23,9 +23,9 @@ type DeadLetterFn = (jobType: string, payload: unknown, error: string) => Promis
  *   - each job is retried with exponential backoff (transient LLM/DB errors).
  *   - a job that exhausts its retries is dead-lettered, never silently dropped.
  *
- * SCALE PATH: swap this class for a Redis-backed BullMQ queue to get
- * cross-process durability and a separate worker tier. The call sites
- * (`enqueue`) and the Job contract stay identical — only this file changes.
+ * To scale beyond a single process, this class can be backed by Redis/BullMQ
+ * for cross-process durability and a separate worker tier; the `enqueue` API
+ * and the Job contract stay the same, so only this file would change.
  */
 export class WorkQueue {
   private readonly queue: PQueue;
