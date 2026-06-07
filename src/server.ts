@@ -5,16 +5,33 @@ import { MemberSchema } from "./domain/schemas.js";
 import type { AnalysisPipeline } from "./core/pipeline.js";
 import type { OutboxRelayer } from "./core/outboxRelayer.js";
 
+interface ServerDeps {
+  pipeline: AnalysisPipeline;
+  relayer: OutboxRelayer;
+  /** Returns a snapshot of operational metrics (queue depth + analysis counts). */
+  getMetrics: () => Promise<Record<string, number>>;
+}
+
 /**
- * Builds the HTTP surface: a health check for the platform's probe, plus a
- * development-only endpoint to exercise the pipeline without a real Slack join.
+ * Builds the HTTP surface: a health check for the platform's probe, a metrics
+ * snapshot, and a development-only endpoint to exercise the pipeline without a
+ * real Slack join.
  */
-export function createServer(pipeline: AnalysisPipeline, relayer: OutboxRelayer): Express {
+export function createServer({ pipeline, relayer, getMetrics }: ServerDeps): Express {
   const app = express();
   app.use(express.json());
 
   app.get("/health", (_req: Request, res: Response) => {
     res.json({ status: "healthy", timestamp: new Date().toISOString() });
+  });
+
+  app.get("/metrics", async (_req: Request, res: Response) => {
+    try {
+      res.json({ ...(await getMetrics()), timestamp: new Date().toISOString() });
+    } catch (error) {
+      logger.error("Failed to gather metrics", { error: (error as Error).message });
+      res.status(500).json({ error: "Failed to gather metrics" });
+    }
   });
 
   if (isDev) {

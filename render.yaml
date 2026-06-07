@@ -1,0 +1,45 @@
+databases:
+  - name: syncpulse-db
+    plan: basic-256mb
+
+services:
+  - type: web
+    name: syncpulse-ai
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: syncpulse-db
+          property: connectionString
+      # Secrets — set in the Render dashboard, never committed.
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      - key: SLACK_APP_TOKEN
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: SLACK_PRIVATE_CHANNEL_ID
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: COMPANY_NAME
+        sync: false
+      - key: COMPANY_PRODUCT
+        sync: false
+      # Tunables — safe to keep in source.
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: OPENAI_STRONG_MODEL
+        value: gpt-4o
+      - key: ESCALATION_THRESHOLD
+        value: "60"
+      - key: APPROVAL_THRESHOLD
+        value: "60"
+      - key: QUEUE_CONCURRENCY
+        value: "2"

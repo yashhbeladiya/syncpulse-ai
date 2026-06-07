@@ -246,10 +246,51 @@ export class Database {
     logger.warn("Job moved to dead-letter queue", { jobType, error });
   }
 
+  /** Aggregate counts for the /metrics endpoint. */
+  async stats(): Promise<AnalysisStats> {
+    const analyses = await this.pool.query<{
+      total: number;
+      pending_delivery: number;
+      awaiting_approval: number;
+      approved: number;
+      rejected: number;
+    }>(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE sent_to_slack = FALSE)::int AS pending_delivery,
+         COUNT(*) FILTER (WHERE decision = 'PENDING')::int AS awaiting_approval,
+         COUNT(*) FILTER (WHERE decision = 'APPROVED')::int AS approved,
+         COUNT(*) FILTER (WHERE decision = 'REJECTED')::int AS rejected
+       FROM member_analyses`,
+    );
+    const dlq = await this.pool.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count FROM dead_letter_jobs`,
+    );
+
+    const row = analyses.rows[0];
+    return {
+      totalAnalyses: row?.total ?? 0,
+      pendingDelivery: row?.pending_delivery ?? 0,
+      awaitingApproval: row?.awaiting_approval ?? 0,
+      approved: row?.approved ?? 0,
+      rejected: row?.rejected ?? 0,
+      deadLettered: dlq.rows[0]?.count ?? 0,
+    };
+  }
+
   async close(): Promise<void> {
     await this.pool.end();
     logger.info("Database connection pool closed");
   }
+}
+
+export interface AnalysisStats {
+  totalAnalyses: number;
+  pendingDelivery: number;
+  awaitingApproval: number;
+  approved: number;
+  rejected: number;
+  deadLettered: number;
 }
 
 interface PendingDeliveryRow {

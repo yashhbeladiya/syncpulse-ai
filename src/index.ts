@@ -96,7 +96,11 @@ class Application {
     this.slack.onDecision((analysisId, decision, userId) => this.recordDecision(analysisId, decision, userId));
     this.relayer.start();
 
-    this.httpServer = createServer(this.pipeline, this.relayer).listen(env.PORT, () => {
+    this.httpServer = createServer({
+      pipeline: this.pipeline,
+      relayer: this.relayer,
+      getMetrics: async () => ({ queueDepth: this.queue.depth, ...(await this.db.stats()) }),
+    }).listen(env.PORT, () => {
       logger.info("HTTP server listening", { port: env.PORT });
     });
 
