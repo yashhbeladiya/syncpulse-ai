@@ -155,3 +155,9 @@ The service stores profile data (name, email, title) for the members it analyzes
 limited public information about them. If you run this for real, treat that data accordingly:
 restrict access to the reporting channel, set a retention policy, and make sure your use is
 consistent with your community's expectations and applicable privacy law.
+
+<img width="1226" height="670" alt="syncpluse1" src="https://github.com/user-attachments/assets/1f12e727-60fc-4e3e-bbb6-0ef85ddd45d5" />
+<img width="1197" height="632" alt="syncpluse2" src="https://github.com/user-attachments/assets/932f989a-58e4-4307-8b0e-7d203e588289" />
+<img width="1211" height="632" alt="syncpluse3" src="https://github.com/user-attachments/assets/1f6227ff-3ca0-449c-813f-173d24c71fcb" />
+
+
